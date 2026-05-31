@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP32 LCD 模拟器</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+
+  body {
+    background: #1a1a2e;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Courier New', monospace;
+    gap: 16px;
+    padding: 20px;
+  }
+
+  .title {
+    color: #8888aa; font-size: 14px;
+    font-family: -apple-system, sans-serif;
+    letter-spacing: 1px;
+  }
+  .hint {
+    color: #5555aa; font-size: 11px;
+    font-family: -apple-system, sans-serif;
+    text-align: center;
+    max-width: 400px;
+    line-height: 1.6;
+  }
+
+  .frame {
+    background: #2a2a3e;
+    border-radius: 24px;
+    padding: 16px;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+    border: 1px solid #3a3a4e;
+    transition: all 0.3s;
+  }
+  .frame.portrait { border-radius: 24px; }
+  .frame.landscape { border-radius: 18px; }
+
+  .lcd {
+    border-radius: 8px;
+    position: relative;
+    overflow: hidden;
+    transition: all 0.3s;
+    box-shadow: inset 0 0 30px rgba(0,0,0,0.3);
+  }
+  .lcd.portrait { width: 172px; height: 320px; }
+  .lcd.landscape { width: 320px; height: 172px; }
+
+  /* 状态背景 */
+  .lcd.idle { background: #0a3d0a; }
+  .lcd.processing { background: #5a3d00; }
+  .lcd.waiting { background: #5a0a0a; }
+
+  .content {
+    position: absolute; inset: 0;
+    padding: 8px 10px;
+    display: flex; flex-direction: column;
+  }
+
+  .row1 {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .row1 .sname {
+    font-size: 20px; font-weight: bold; letter-spacing: 2px;
+  }
+  .row1 .time {
+    font-size: 11px; margin-left: auto;
+    padding: 2px 6px; border-radius: 10px;
+    background: rgba(255,200,0,0.12);
+  }
+
+  .sep { height: 1px; background: rgba(255,255,255,0.3); margin: 6px 0; }
+
+  .field { margin-bottom: 2px; }
+  .field .lbl {
+    font-size: 10px; color: rgba(255,255,255,0.45);
+    text-transform: uppercase; letter-spacing: 0.5px;
+  }
+  .field .val {
+    font-size: 16px; font-weight: bold;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .field .val.sm {
+    font-size: 11px; font-weight: normal;
+  }
+
+  .footer {
+    margin-top: auto;
+    font-size: 8px;
+    color: rgba(255,255,255,0.2);
+    padding-bottom: 2px;
+  }
+
+  .controls {
+    display: flex; gap: 6px; flex-wrap: wrap; justify-content: center;
+  }
+  .controls button {
+    font-family: inherit; padding: 7px 14px; border: none; border-radius: 8px;
+    cursor: pointer; font-size: 12px; font-weight: bold;
+    transition: transform 0.1s;
+  }
+  .controls button:active { transform: scale(0.95); }
+  .btn-g { background: #22c55e; color: #000; }
+  .btn-o { background: #f59e0b; color: #000; }
+  .btn-r { background: #ef4444; color: #fff; }
+  .btn-l { background: #3b82f6; color: #fff; }
+  .btn-p { background: #8b5cf6; color: #fff; }
+  .btn-x { background: #4a4a6a; color: #ccc; }
+
+  .badge {
+    position: fixed; bottom: 10px; right: 10px;
+    font-size: 10px; color: #5555aa;
+    font-family: -apple-system, sans-serif;
+    background: #1a1a2e; padding: 4px 10px; border-radius: 12px;
+    border: 1px solid #2a2a3e;
+  }
+</style>
+</head>
+<body>
+
+<div class="title">ESP32-S3-LCD-1.47B 屏幕模拟</div>
+
+<div class="frame portrait" id="frame">
+  <div class="lcd idle portrait" id="lcd">
+    <div class="content" id="content"></div>
+  </div>
+</div>
+
+<div class="controls">
+  <button class="btn-g" onclick="setSt('idle')">🟢 空闲</button>
+  <button class="btn-o" onclick="setSt('processing')">🟠 忙碌</button>
+  <button class="btn-r" onclick="setSt('waiting')">🔴 等待</button>
+  <button class="btn-l" onclick="rotate(1)">↻ 横屏</button>
+  <button class="btn-p" onclick="rotate(0)">↺ 竖屏</button>
+  <button class="btn-x" onclick="fetchReal()">📡 读真实</button>
+</div>
+
+<div class="hint" id="hint">点击按钮切换状态 · 📡 从 localhost:8321 读取真实数据</div>
+
+<script>
+const lcd = document.getElementById('lcd');
+const frame = document.getElementById('frame');
+const content = document.getElementById('content');
+const hint = document.getElementById('hint');
+
+let orient = 0; // 0=竖, 1=横
+
+const STATE = {
+  idle:       { color: 'idle', label: '空闲', short: 'FREE' },
+  processing: { color: 'processing', label: '忙碌', short: 'WORK' },
+  waiting:    { color: 'waiting', label: '等待', short: 'HOLD' },
+};
+
+function cutoff(s, n) {
+  if (!s) return '--';
+  return s.length > n ? s.slice(0, n-1) + '…' : s;
+}
+
+function render(state, model, tool, activity, timeStr) {
+  const s = STATE[state] || STATE.idle;
+  lcd.className = 'lcd ' + s.color + (orient ? ' landscape' : ' portrait');
+  frame.className = 'frame ' + (orient ? 'landscape' : 'portrait');
+
+  const wide = orient === 1;
+  const c1 = 'rgba(255,255,255,0.9)';
+  const c2 = 'rgba(255,255,255,0.35)';
+  const c3 = 'rgba(255,200,0,0.9)';
+  const c4 = 'rgba(255,255,255,0.15)';
+
+  content.innerHTML = `
+    <div class="row1">
+      <span class="sname" style="color:${c1}">${s.label}</span>
+      <span class="time" style="color:${c3}">${timeStr || '--:--'}</span>
+    </div>
+    <div class="sep"></div>
+
+    <div class="field" style="margin-top:${wide?'0':'2'}px">
+      <div class="lbl" style="color:${c2}">Model</div>
+      <div class="val" style="color:${c1};font-size:${wide?'14':'16'}px">${cutoff(model||'--', wide?22:10)}</div>
+    </div>
+    <div class="field" style="margin-top:${wide?'0':'4'}px">
+      <div class="lbl" style="color:${c2}">Tool</div>
+      <div class="val" style="color:${c1};font-size:${wide?'14':'16'}px">${cutoff(tool||'--', wide?22:10)}</div>
+    </div>
+    <div class="field" style="margin-top:${wide?'0':'4'}px">
+      <div class="lbl" style="color:${c2}">Activity</div>
+      <div class="val sm" style="color:${c1}">${cutoff(activity||'waiting...', wide?34:18)}</div>
+    </div>
+
+    <div class="footer" style="color:${c4}">trae monitor</div>
+  `;
+}
+
+function setSt(s) {
+  const demo = {
+    idle:       { state:'idle', model:'deepseek-v4-flash', tool:'', activity:'等待输入...' },
+    processing: { state:'processing', model:'deepseek-v4-flash', tool:'Write', activity:'AI 生成中... [ds-flash]' },
+    waiting:    { state:'waiting', model:'mimo-v2.5-pro', tool:'Run Command', activity:'等待你确认操作 [mimo]' },
+  };
+  const d = demo[s] || demo.idle;
+  const now = new Date();
+  const ts = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0');
+  render(d.state, d.model, d.tool, d.activity, ts);
+}
+
+function rotate(r) {
+  orient = r;
+  // 重新触发当前渲染
+  const el = document.querySelector('#content .sname');
+  if (el) {
+    const parent = content;
+    // 读当前文字的父容器重新渲染
+    const state = lcd.className.includes('idle') ? 'idle' : lcd.className.includes('waiting') ? 'waiting' : 'processing';
+    setSt(state);
+  } else {
+    setSt('idle');
+  }
+}
+
+async function fetchReal() {
+  try {
+    const r = await fetch('http://localhost:8321/status', { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const now = new Date();
+    const ts = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0');
+    render(
+      d.state || 'idle',
+      d._model || '',
+      d.current_tool || '',
+      d.activity || '',
+      ts
+    );
+    hint.textContent = '✅ 实时数据：' + (d.state||'?') + ' · ' + (d._model||'no model');
+  } catch(e) {
+    hint.textContent = '⚠️ 无法连接 ' + e.message;
+  }
+}
+
+// 启动
+setSt('idle');
+setTimeout(fetchReal, 800);
+</script>
+</body>
+</html>
