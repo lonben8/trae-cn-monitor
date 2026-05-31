@@ -1,0 +1,16 @@
+# 密钥（每台机器不同，请勿提交）
+key.json
+
+# 解密后的数据库（含全部对话记录，严禁上传）
+database_decrypted.db
+
+# Python 缓存
+__pycache__/
+*.pyc
+
+# 调试日志（可能含对话片段）
+.reasonix/
+
+# 系统
+.DS_Store
+Thumbs.db
